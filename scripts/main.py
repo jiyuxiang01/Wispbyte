@@ -942,9 +942,11 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
             chromium_arg="--disable-blink-features=AutomationControlled") as sb:
         try:
             if not login(sb, email, password):
+                reason = diagnose_login_failure(sb)
+                log(f"❌ 登录失败原因: {reason}", "ERROR")
                 screenshot = take_screenshot(sb, idx, "login-fail")
                 send_tg_photo(tg_token, tg_chat, screenshot,
-                              f"❌ 登录失败\n账号: {email}\n\nWispbyte Auto Restart")
+                              f"❌ 登录失败\n账号: {email}\n原因: {reason}\n\nWispbyte Auto Restart")
                 return
             servers = get_servers(sb)
             if not servers:
@@ -1065,3 +1067,50 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ====================== 登录失败原因诊断 ======================
+def diagnose_login_failure(sb) -> str:
+    """登录失败时，根据当前页面内容判断具体原因。
+
+    login() 返回 False 时浏览器仍停留在登录页，因此可直接读页面文案分类：
+      - Cloudflare WAF 拦截（出口 IP 被封）
+      - Cloudflare 人机验证页（JS 挑战未通过）
+      - 密码错误 / 账号不存在
+      - 账号被停用或需要二次验证
+      - 登录页结构变更（未找到输入框）
+    """
+    try:
+        src = (sb.get_page_source() or "").lower()
+    except Exception:
+        src = ""
+    try:
+        text = (sb.execute_script("return document.body ? document.body.innerText : ''") or "").lower()
+    except Exception:
+        try:
+            text = (sb.get_text() or "").lower()
+        except Exception:
+            text = ""
+    blob = src + "\n" + text
+
+    if ("request blocked" in blob or "our firewall stopped" in blob
+            or "error 1010" in blob or "access denied" in blob
+            or "cloudflare ray id" in blob):
+        return "Cloudflare WAF 拦截（出口 IP 被封）"
+    if ("just a moment" in blob or "checking your browser" in blob
+            or "cf-challenge" in blob or "challenge-platform" in blob):
+        return "Cloudflare JS 挑战页未通过"
+    if ("captcha" in blob or "turnstile" in blob
+            or "verify you are human" in blob or "human verification" in blob
+            or "complete the captcha" in blob):
+        return "Turnstile 人机验证未通过"
+    if ("invalid email or password" in blob or "invalid credentials" in blob
+            or "incorrect password" in blob or "wrong password" in blob
+            or "invalid password" in blob or "密码错误" in blob):
+        return "密码错误或账号不存在"
+    if ("account is disabled" in blob or "account suspended" in blob
+            or "suspended" in blob or "two-factor" in blob or "2fa" in blob):
+        return "账号被停用或需要二次验证"
+    if "login-email" not in blob and "login-password" not in blob:
+        return "登录页结构变更（未找到邮箱/密码输入框）"
+    return "未知原因（提交后仍停留在登录页）"
