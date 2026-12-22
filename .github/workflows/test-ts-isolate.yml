@@ -1,0 +1,68 @@
+name: TEST 隔离 type / click（临时）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  iso:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb unzip curl gnupg
+          wget -q -O /tmp/google-chrome-stable_current_amd64.deb \
+            https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -f -y
+      - name: 安装 Python 依赖
+        run: pip install seleniumbase pyvirtualdisplay requests
+      - name: 启用 WARP 网络
+        uses: fscarmen/warp-on-actions@v1.3
+        with:
+          stack: dual
+          mode: client
+      - name: 隔离实验
+        run: |
+          python - <<'PY'
+          import time, json
+          from seleniumbase import SB
+
+          def page_text(sb):
+              return (sb.execute_script("return (document.body.innerText||'').slice(0,300)") or '')
+
+          # 变体 A：只 type，不点击
+          with SB(uc=True, test=True, locale="en", headed=False,
+                  chromium_arg="--disable-blink-features=AutomationControlled") as sb:
+              sb.uc_open_with_reconnect("https://wispbyte.com/client", reconnect_time=10)
+              time.sleep(4)
+              sb.wait_for_element_visible('input#login-email', timeout=15)
+              print("A: before type:", json.dumps(page_text(sb), ensure_ascii=False)[:200])
+              sb.type('input#login-email', "no-such@example.com")
+              time.sleep(0.5)
+              sb.type('input#login-password', "WrongPassword-0000")
+              time.sleep(6)
+              print("A: after type :", json.dumps(page_text(sb), ensure_ascii=False)[:200])
+              print("A: turnstile_input present:", sb.execute_script("return !!document.querySelector('input[name=\"cf-turnstile-response\"]')"))
+
+          # 变体 B：不 type，只点击 uc_gui_click_captcha
+          with SB(uc=True, test=True, locale="en", headed=False,
+                  chromium_arg="--disable-blink-features=AutomationControlled") as sb:
+              sb.uc_open_with_reconnect("https://wispbyte.com/client", reconnect_time=10)
+              time.sleep(4)
+              sb.wait_for_element_visible('input#login-email', timeout=15)
+              print("B: before click:", json.dumps(page_text(sb), ensure_ascii=False)[:200])
+              for k in range(5):
+                  try:
+                      sb.uc_gui_click_captcha()
+                  except Exception as e:
+                      print("B click exc:", str(e)[:120])
+                  time.sleep(1)
+              time.sleep(2)
+              print("B: after click :", json.dumps(page_text(sb), ensure_ascii=False)[:200])
+              print("B: turnstile_input present:", sb.execute_script("return !!document.querySelector('input[name=\"cf-turnstile-response\"]')"))
+          print("done")
+          PY
