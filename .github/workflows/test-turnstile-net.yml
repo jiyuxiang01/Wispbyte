@@ -1,0 +1,33 @@
+name: TEST Turnstile 网络诊断（临时）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  net-diag:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 诊断 A：启用 WARP 之前
+        run: |
+          echo "== before warp =="
+          echo "IP: $(curl -s -m 10 https://api.ipify.org || true)"
+          getent ahosts challenges.cloudflare.com | head -4 || true
+          curl -s -o /dev/null -w "challenges api.js: %{http_code} %{time_total}s\n" -m 15 https://challenges.cloudflare.com/turnstile/v0/api.js || echo "curl fail"
+          curl -s -o /dev/null -w "wispbyte /client: %{http_code} %{time_total}s\n" -m 15 https://wispbyte.com/client || echo "curl fail"
+
+      - name: 启用 WARP 网络
+        uses: fscarmen/warp-on-actions@v1.3
+        with:
+          stack: dual
+          mode: client
+
+      - name: 诊断 B：启用 WARP 之后
+        run: |
+          echo "== after warp =="
+          echo "IP: $(curl -s -m 10 https://api.ipify.org || true)"
+          echo "IP6: $(curl -s -m 10 https://api64.ipify.org || true)"
+          getent ahosts challenges.cloudflare.com | head -4 || true
+          curl -s -o /dev/null -w "challenges api.js: %{http_code} %{time_total}s\n" -m 15 https://challenges.cloudflare.com/turnstile/v0/api.js || echo "curl fail"
+          curl -s -o /dev/null -w "wispbyte /client: %{http_code} %{time_total}s\n" -m 15 https://wispbyte.com/client || echo "curl fail"
+          echo "--- 详细错误（若失败）---"
+          curl -sS -o /dev/null -w "challenges detail: %{http_code}\n" -m 15 https://challenges.cloudflare.com/turnstile/v0/api.js 2>&1 | tail -2
