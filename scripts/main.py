@@ -1065,9 +1065,6 @@ def main():
     log("所有账号处理完毕")
 
 
-if __name__ == "__main__":
-    main()
-
 
 # ====================== 登录失败原因诊断 ======================
 def diagnose_login_failure(sb) -> str:
@@ -1114,3 +1111,7 @@ def diagnose_login_failure(sb) -> str:
     if "login-email" not in blob and "login-password" not in blob:
         return "登录页结构变更（未找到邮箱/密码输入框）"
     return "未知原因（提交后仍停留在登录页）"
+
+
+if __name__ == "__main__":
+    main()
