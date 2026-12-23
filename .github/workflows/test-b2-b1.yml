@@ -1,0 +1,141 @@
+name: TEST B2 网络 + B1' CDP shadow 点击（临时）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  b2b1:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb unzip curl gnupg
+          wget -q -O /tmp/google-chrome-stable_current_amd64.deb \
+            https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -f -y
+      - name: 安装 Python 依赖
+        run: pip install seleniumbase pyvirtualdisplay requests
+      - name: 启用 WARP 网络
+        uses: fscarmen/warp-on-actions@v1.3
+        with:
+          stack: dual
+          mode: client
+      - name: B2 网络 + B1' CDP 点击
+        run: |
+          python - <<'PY'
+          import time, json
+          from seleniumbase import SB
+
+          def get_logs(sb):
+              try:
+                  return sb.driver.get_log('performance')
+              except Exception as e:
+                  print("get_log err:", str(e)[:120]); return []
+
+          def parse_events(logs):
+              out = []
+              for e in logs:
+                  try:
+                      m = json.loads(e.get('message', '{}'))
+                      meth = m.get('message', {}).get('method', '')
+                      p = m.get('message', {}).get('params', {})
+                      if meth == 'Network.requestWillBeSent':
+                          u = p.get('request', {}).get('url', '')
+                          if 'cloudflare' in u or 'turnstile' in u or 'wispbyte' in u:
+                              out.append(('REQ', u[:140]))
+                      elif meth == 'Network.responseReceived':
+                          r = p.get('response', {})
+                          u = r.get('url', '')
+                          if 'cloudflare' in u or 'modal' in u or 'turnstile' in u:
+                              out.append(('RESP', r.get('status'), u[:140]))
+                      elif meth == 'Network.loadingFailed':
+                          out.append(('FAIL', p.get('errorText'), p.get('type'), (p.get('blockedReason') or '')))
+                  except Exception:
+                      pass
+              return out
+
+          print("=== B2: click network ===")
+          with SB(uc=True, test=True, locale="en", headed=False, log_cdp=True,
+                  chromium_arg="--disable-blink-features=AutomationControlled") as sb:
+              sb.uc_open_with_reconnect("https://wispbyte.com/client", reconnect_time=10)
+              time.sleep(4)
+              sb.wait_for_element_visible('input#login-email', timeout=15)
+              logs0 = get_logs(sb)
+              print("pre-click events:", len(logs0))
+              try:
+                  sb.uc_gui_click_captcha()
+              except Exception as e:
+                  print("click exc:", str(e)[:200])
+              time.sleep(5)
+              ev = parse_events(get_logs(sb))
+              print("EVENTS_AFTER_CLICK:", len(ev))
+              for x in ev[-40:]:
+                  print("  ", x)
+              txt = sb.execute_script("return (document.body.innerText||'').slice(0,200)")
+              print("TEXT:", json.dumps(txt, ensure_ascii=False)[:300])
+              print("--- console/browser logs (last 10) ---")
+              try:
+                  for l in sb.driver.get_log('browser')[-10:]:
+                      print("   B:", (l.get('message') or '')[:200])
+              except Exception as e:
+                  print("browser log err", str(e)[:120])
+
+          print("=== B1': CDP pierce shadow -> click ===")
+          with SB(uc=True, test=True, locale="en", headed=False,
+                  chromium_arg="--disable-blink-features=AutomationControlled") as sb:
+              sb.uc_open_with_reconnect("https://wispbyte.com/client", reconnect_time=10)
+              time.sleep(4)
+              sb.wait_for_element_visible('input#login-email', timeout=15)
+              time.sleep(2)
+
+              doc = sb.driver.execute_cdp_cmd("DOM.getDocument", {"depth": -1, "pierce": True})
+              found = []
+              def walk(node):
+                  if node.get("nodeName") == "IFRAME":
+                      attrs = node.get("attributes") or []
+                      d = {attrs[i]: attrs[i+1] for i in range(0, len(attrs)-1, 2)}
+                      found.append({"nodeId": node.get("nodeId"),
+                                    "src": (d.get("src") or "")[:120],
+                                    "id": d.get("id"), "class": d.get("class"),
+                                    "w": d.get("width"), "h": d.get("height")})
+                  for c in node.get("children", []) or []:
+                      walk(c)
+                  for sr in node.get("shadowRoots", []) or []:
+                      walk(sr)
+              walk(doc.get("root", {}))
+              print("CDP_IFRAMES:", len(found), json.dumps(found, ensure_ascii=False)[:800])
+
+              # 找带 challenges.cloudflare.com 的
+              target = None
+              for f in found:
+                  if 'challenges.cloudflare.com' in (f.get("src") or ''):
+                      target = f; break
+              if target and target.get("nodeId"):
+                  try:
+                      bm = sb.driver.execute_cdp_cmd("DOM.getBoxModel", {"nodeId": target["nodeId"]})
+                      quad = bm.get("model", {}).get("content", [])
+                      print("TARGET BOX:", quad)
+                      if quad:
+                          xs = quad[0::2]; ys = quad[1::2]
+                          x0, y0 = min(xs), min(ys)
+                          w, h = max(xs)-x0, max(ys)-y0
+                          cx, cy = x0 + 20, y0 + h/2   # 复选框在左侧
+                          print("CLICK AT:", cx, cy, "size:", w, h)
+                          sb.driver.execute_cdp_cmd("Input.dispatchMouseEvent", {"type":"mouseMoved","x":cx,"y":cy})
+                          sb.driver.execute_cdp_cmd("Input.dispatchMouseEvent", {"type":"mousePressed","x":cx,"y":cy,"button":"left","clickCount":1})
+                          sb.driver.execute_cdp_cmd("Input.dispatchMouseEvent", {"type":"mouseReleased","x":cx,"y":cy,"button":"left","clickCount":1})
+                          time.sleep(4)
+                          txt = sb.execute_script("return (document.body.innerText||'').slice(0,260)")
+                          solved = sb.execute_script('return (function(){var i=document.querySelector(\'input[name="cf-turnstile-response"]\'); return !!(i && i.value && i.value.length>20);})()')
+                          print("AFTER CDP CLICK: solved=", bool(solved), "txt=", json.dumps(txt[:200], ensure_ascii=False))
+                  except Exception as e:
+                      print("cdp click err:", str(e)[:200])
+              else:
+                  print("NO TARGET IFRAME FOUND")
+          print("done")
+          PY
