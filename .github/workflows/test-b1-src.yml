@@ -1,0 +1,55 @@
+name: TEST B1 页面源码（临时）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  src:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb unzip curl gnupg
+          wget -q -O /tmp/google-chrome-stable_current_amd64.deb \
+            https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -f -y
+      - name: 安装 Python 依赖
+        run: pip install seleniumbase pyvirtualdisplay requests
+      - name: 启用 WARP 网络
+        uses: fscarmen/warp-on-actions@v1.3
+        with:
+          stack: dual
+          mode: client
+      - name: dump page source 里 turnstile 相关
+        run: |
+          python - <<'PY'
+          import time, json
+          from seleniumbase import SB
+
+          with SB(uc=True, test=True, locale="en", headed=False,
+                  chromium_arg="--disable-blink-features=AutomationControlled") as sb:
+              sb.uc_open_with_reconnect("https://wispbyte.com/client", reconnect_time=10)
+              time.sleep(4)
+              sb.wait_for_element_visible('input#login-email', timeout=15)
+              src = sb.get_page_source()
+              print("SRC LEN:", len(src))
+              low = src.lower()
+              idx = 0
+              n = 0
+              while True:
+                  i = low.find('turnstile', idx)
+                  if i < 0 or n >= 6: break
+                  print("...", src[max(0,i-200):i+300].replace('\n',' ')[:500])
+                  idx = i + 50
+                  n += 1
+              print("SITEKEY attrs:", sb.execute_script("return document.querySelectorAll('[data-sitekey]').length"))
+              print("turnstile.render exists:", sb.execute_script("return typeof (window.turnstile && window.turnstile.render)"))
+              # try check turnstile containers by any id/class containing 'turn'
+              print("els:", sb.execute_script("return Array.from(document.querySelectorAll('[id*=turnstile],[class*=turnstile],[id*=cf-],[class*=cf-]')).slice(0,10).map(e=>e.tagName+'#'+e.id+'.'+e.className).join(' | ')"))
+          print("done")
+          PY
