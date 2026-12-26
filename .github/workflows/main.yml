@@ -56,6 +56,11 @@ jobs:
           WISPBYTE_3: ${{ secrets.WISPBYTE_3 }}
           WISPBYTE_4: ${{ secrets.WISPBYTE_4 }}
           WISPBYTE_5: ${{ secrets.WISPBYTE_5 }}
+          WISPBYTE_COOKIES_1: ${{ secrets.WISPBYTE_COOKIES_1 }}
+          WISPBYTE_COOKIES_2: ${{ secrets.WISPBYTE_COOKIES_2 }}
+          WISPBYTE_COOKIES_3: ${{ secrets.WISPBYTE_COOKIES_3 }}
+          WISPBYTE_COOKIES_4: ${{ secrets.WISPBYTE_COOKIES_4 }}
+          WISPBYTE_COOKIES_5: ${{ secrets.WISPBYTE_COOKIES_5 }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           INPUT_ACCOUNTS: ${{ inputs.accounts }}
