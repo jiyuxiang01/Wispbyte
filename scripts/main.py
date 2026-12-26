@@ -536,6 +536,60 @@ def _execute_reward_ad_watch(sb, identifier: str) -> bool:
     return True
 
 
+# ====================== 会话登录 ======================
+def login_with_session(sb, idx: int) -> bool:
+    """注入已登录的 connect.sid，避免每天重复经过 Turnstile。"""
+    raw = os.environ.get(f"WISPBYTE_COOKIES_{idx}", "").strip()
+    if not raw:
+        log("未配置会话 cookie，使用账号密码登录", "WARN")
+        return False
+    try:
+        cookies = json.loads(raw)
+        if not isinstance(cookies, list) or not cookies:
+            raise ValueError("cookie 必须是非空 JSON 数组")
+    except Exception as e:
+        log(f"会话 cookie 格式错误: {e}", "ERROR")
+        return False
+
+    log("访问站点并注入会话 cookie...")
+    sb.uc_open_with_reconnect(LOGIN_URL, reconnect_time=10)
+    time.sleep(3)
+    injected = 0
+    for cookie in cookies:
+        name = cookie.get("name")
+        value = cookie.get("value")
+        if not name or value is None:
+            continue
+        item = {
+            "name": name,
+            "value": value,
+            "domain": cookie.get("domain", "wispbyte.com"),
+            "path": cookie.get("path", "/"),
+            "secure": bool(cookie.get("secure", True)),
+            "httpOnly": bool(cookie.get("httpOnly", False)),
+        }
+        try:
+            sb.driver.add_cookie(item)
+            injected += 1
+        except Exception as e:
+            log(f"cookie {name} 注入失败: {str(e)[:100]}", "WARN")
+    log(f"已注入 {injected} 个会话 cookie")
+
+    sb.get("https://wispbyte.com/client/dashboard")
+    time.sleep(4)
+    status = sb.execute_async_script('''
+        var done = arguments[arguments.length - 1];
+        fetch('/client/api/servers/status', {
+            credentials: 'include', headers: {'Accept': 'application/json'}
+        }).then(function(r) { done(r.status); }).catch(function() { done(0); });
+    ''')
+    if status == 200:
+        log("✅ 会话 cookie 登录成功，跳过 Turnstile")
+        return True
+    log(f"会话 cookie 已失效或不可用（HTTP {status}），尝试账号密码登录", "WARN")
+    return False
+
+
 # ====================== 登录流程 ======================
 def login(sb, email: str, password: str) -> bool:
     log("访问登录页...")
@@ -941,19 +995,23 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
             user_data_dir=user_data_dir,
             chromium_arg="--disable-blink-features=AutomationControlled") as sb:
         try:
-            if not login(sb, email, password):
+            logged_in = login_with_session(sb, idx)
+            if not logged_in:
+                logged_in = login(sb, email, password)
+            if not logged_in:
                 reason = diagnose_login_failure(sb)
                 log(f"❌ 登录失败原因: {reason}", "ERROR")
                 screenshot = take_screenshot(sb, idx, "login-fail")
                 send_tg_photo(tg_token, tg_chat, screenshot,
                               f"❌ 登录失败\n账号: {email}\n原因: {reason}\n\nWispbyte Auto Restart")
-                return
+                return False
             servers = get_servers(sb)
             if not servers:
                 screenshot = take_screenshot(sb, idx, "no-server")
                 send_tg_photo(tg_token, tg_chat, screenshot,
                               f"❌ 未找到服务器\n账号: {email}\n\nWispbyte Auto Restart")
-                return
+                return False
+            all_succeeded = True
             for si, server_id in enumerate(servers, start=1):
                 console_url = CONSOLE_URL_TEMPLATE.format(identifier=server_id)
                 sb.get(console_url)
@@ -965,8 +1023,10 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
                     screenshot = take_screenshot(sb, idx, f"console-error-{si}")
                     send_tg_photo(tg_token, tg_chat, screenshot,
                                   f"⚠️ 控制台连接错误，跳过重启\n\n账号: {email}\n服务器: {server_id}\n\nWispbyte Auto Restart")
+                    all_succeeded = False
                     continue
                 success = restart_server(sb, server_id)
+                all_succeeded = all_succeeded and success
                 suffix = f"done-{si}" if len(servers) > 1 else "done"
                 screenshot = take_screenshot(sb, idx, suffix)
                 status_icon = "✅" if success else "❌"
@@ -983,6 +1043,8 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
             screenshot = take_screenshot(sb, idx, "exception")
             send_tg_photo(tg_token, tg_chat, screenshot,
                           f"❌ 脚本异常\n账号: {email}\n信息: {str(e)[:200]}\n\nWispbyte Auto Restart")
+            return False
+        return all_succeeded
 
 
 # ====================== 账号加载 & 入口 ======================
@@ -1056,13 +1118,18 @@ def main():
         selected = [(idx, email, password)
                     for idx, (email, password) in enumerate(all_accounts, start=1)]
         log("未指定账号，运行全部账号")
+    failures = 0
     for run_order, (idx, email, password) in enumerate(selected):
         if run_order > 0:
             restart_warp()
-        process_account(idx, email, password, tg_token, tg_chat)
+        if not process_account(idx, email, password, tg_token, tg_chat):
+            failures += 1
         if run_order < len(selected) - 1:
             time.sleep(5)
-    log("所有账号处理完毕")
+    log(f"所有账号处理完毕，失败 {failures}/{len(selected)}",
+        "ERROR" if failures else "INFO")
+    if failures:
+        sys.exit(1)
 
 
 
