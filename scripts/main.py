@@ -537,6 +537,68 @@ def _execute_reward_ad_watch(sb, identifier: str) -> bool:
 
 
 # ====================== 会话登录 ======================
+SESSION_COOKIE_NAMES = {"connect.sid", "wisp_signed_in", "cf_clearance"}
+
+
+def session_cookies_from_browser(sb) -> List[dict]:
+    """只导出登录所需 cookie，不带出广告或第三方跟踪 cookie。"""
+    fields = ("name", "value", "domain", "path", "secure", "httpOnly",
+              "expires", "session")
+    return [
+        {k: c[k] for k in fields if k in c}
+        for c in sb.driver.get_cookies()
+        if c.get("name") in SESSION_COOKIE_NAMES
+        and "wispbyte.com" in c.get("domain", "")
+    ]
+
+
+def renew_session_secret(idx: int, cookies: List[dict]):
+    """会话发生轮换时，用 Secrets:write PAT 安全更新仓库 Secret。"""
+    token = os.environ.get("GH_ADMIN_TOKEN", "").strip()
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not token or not repository:
+        log("未配置 GH_ADMIN_TOKEN 或 GITHUB_REPOSITORY，跳过会话自动续期", "WARN")
+        return
+    old_raw = os.environ.get(f"WISPBYTE_COOKIES_{idx}", "").strip()
+    new_raw = json.dumps(cookies, ensure_ascii=False, separators=(",", ":"))
+    try:
+        old_normalized = json.dumps(json.loads(old_raw), sort_keys=True)
+        new_normalized = json.dumps(cookies, sort_keys=True)
+        if old_normalized == new_normalized:
+            log("会话 cookie 未变化，无需更新 Secret")
+            return
+    except (TypeError, ValueError):
+        log("原 Secret 格式异常，将使用浏览器中的最新会话覆盖", "WARN")
+
+    try:
+        from nacl import encoding, public
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        base = f"https://api.github.com/repos/{repository}/actions/secrets"
+        key_resp = requests.get(f"{base}/public-key", headers=headers, timeout=20)
+        key_resp.raise_for_status()
+        key_data = key_resp.json()
+        sealed = public.SealedBox(public.PublicKey(
+            key_data["key"].encode("ascii"), encoding.Base64Encoder))
+        encrypted = sealed.encrypt(new_raw.encode("utf-8"), encoding.Base64Encoder)
+        update = requests.put(
+            f"{base}/WISPBYTE_COOKIES_{idx}",
+            headers=headers,
+            json={"encrypted_value": encrypted.decode("ascii"),
+                  "key_id": key_data["key_id"]},
+            timeout=20,
+        )
+        update.raise_for_status()
+        os.environ[f"WISPBYTE_COOKIES_{idx}"] = new_raw
+        log("✅ 会话已轮换，仓库 Secret 自动续期成功")
+    except Exception as e:
+        # 续期失败不能影响本次已经完成的服务器重启。
+        log(f"会话自动续期失败（不影响本次重启）: {str(e)[:180]}", "WARN")
+
+
 def login_with_session(sb, idx: int) -> bool:
     """注入已登录的 connect.sid，避免每天重复经过 Turnstile。"""
     raw = os.environ.get(f"WISPBYTE_COOKIES_{idx}", "").strip()
@@ -1005,6 +1067,7 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
                 send_tg_photo(tg_token, tg_chat, screenshot,
                               f"❌ 登录失败\n账号: {email}\n原因: {reason}\n\nWispbyte Auto Restart")
                 return False
+            renew_session_secret(idx, session_cookies_from_browser(sb))
             servers = get_servers(sb)
             if not servers:
                 screenshot = take_screenshot(sb, idx, "no-server")
